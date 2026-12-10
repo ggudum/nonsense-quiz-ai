@@ -42,6 +42,16 @@ const CLASSICS: Classic[] = [
   },
 ];
 
+// 2026-12 기준 신규 키에서 잘 되는 모델 우선
+const MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3-flash-preview",
+  "gemini-2.0-flash",
+  "gemini-flash-latest",
+];
+
 const SYSTEM = `너는 한국어 넌센스 퀴즈 진행자야. 말장난과 언어유희를 풀어 가장 흔한 정답 하나만 짧게 말한다.
 
 규칙:
@@ -58,13 +68,6 @@ const SYSTEM = `너는 한국어 넌센스 퀴즈 진행자야. 말장난과 언
 {"answer":"천도복숭아!","note":"천 도(℃)나 되는 복숭아라는 말장난이에요."}
 질문: 왕이 넘어지면 뭐라고 할까?
 {"answer":"킹콩!","note":"킹(king)이 콩 하고 넘어져요."}`;
-
-const MODELS = [
-  "gemini-2.0-flash",
-  "gemini-2.0-flash-lite",
-  "gemini-flash-latest",
-  "gemini-1.5-flash",
-];
 
 function squash(value: string): string {
   return value.replace(/\s+/g, "").replace(/[?.!…,~"'“”']/g, "");
@@ -119,6 +122,35 @@ function extractText(data: unknown): string {
   const parts = content?.parts;
   if (!Array.isArray(parts)) return "";
   return parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("").trim();
+}
+
+async function listGenerateModels(apiKey: string): Promise<string[]> {
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(url);
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      models?: { name?: string; supportedGenerationMethods?: string[] }[];
+    };
+    const names: string[] = [];
+    for (const m of data.models ?? []) {
+      const methods = m.supportedGenerationMethods ?? [];
+      if (!methods.includes("generateContent")) continue;
+      const name = (m.name ?? "").replace(/^models\//, "");
+      if (!name || name.includes("embed") || name.includes("tts") || name.includes("image")) continue;
+      names.push(name);
+    }
+    // flash / lite 우선
+    names.sort((a, b) => {
+      const score = (n: string) =>
+        (n.includes("flash-lite") ? 0 : n.includes("flash") ? 1 : 2) +
+        (n.includes("3.5") || n.includes("3.8") || n.includes("3.6") ? 0 : 3);
+      return score(a) - score(b);
+    });
+    return names.slice(0, 8);
+  } catch {
+    return [];
+  }
 }
 
 async function callGemini(apiKey: string, question: string, model: string): Promise<
@@ -194,9 +226,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
+    const discovered = await listGenerateModels(apiKey);
+    const models = [...new Set([...MODELS, ...discovered])];
+
     let lastError = "정답을 가져오지 못했어요. 다시 질문해 주세요.";
 
-    for (const model of MODELS) {
+    for (const model of models) {
       const result = await callGemini(apiKey, question, model);
       if (result.ok) {
         const parsed = parseAnswer(result.text);
@@ -220,12 +255,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
       }
       if (result.status === 404) {
-        // 모델 없음 → 다음 모델 시도
-        lastError = "사용 가능한 AI 모델을 찾는 중이에요. 잠시 후 다시 시도해 주세요.";
+        lastError =
+          "이 API 키로 쓸 수 있는 모델이 없어요. AI Studio에서 키를 다시 만들고, 무료 사용량/프로젝트를 확인해 주세요.";
         continue;
       }
 
-      lastError = `AI 응답 오류(${result.status}). 키와 모델을 확인해 주세요.`;
+      lastError = `AI 응답 오류(${result.status}). 키 설정을 확인해 주세요.`;
     }
 
     return res.status(200).json({ ok: false, error: lastError });
