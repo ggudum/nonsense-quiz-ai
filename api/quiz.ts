@@ -48,7 +48,6 @@ const CLASSICS: Classic[] = [
   },
 ];
 
-// 검색 그라운딩이 되는 최신 모델 우선
 const MODELS = [
   "gemini-3.5-flash-lite",
   "gemini-3.8-flash",
@@ -135,7 +134,6 @@ async function callGeminiSearch(
 ): Promise<{ ok: true; text: string } | { ok: false; status: number; detail: string }> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-  // Google Search 그라운딩으로 인터넷에서 정답 검색
   const body = {
     contents: [
       {
@@ -169,7 +167,6 @@ async function callGeminiSearch(
   }
 
   if (!res.ok) {
-    // google_search 미지원 모델이면 tools 없이 재시도는 호출부에서
     const msg =
       data && typeof data === "object" && "error" in data
         ? String((data as { error?: { message?: string } }).error?.message ?? rawText).slice(0, 220)
@@ -244,7 +241,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(400).json({ ok: false, error: "질문이 너무 짧아요. 다시 말씀해 주세요." });
   }
 
-  // 1) 대표 퀴즈는 즉시
   const known = classicAnswer(question);
   if (known) {
     return res.status(200).json({ ok: true, answer: known.answer, note: known.note });
@@ -261,7 +257,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     let lastError = "정답을 가져오지 못했어요. 다시 질문해 주세요.";
 
-    // 2) 인터넷 검색(그라운딩) 우선
     for (const model of MODELS) {
       const result = await callGeminiSearch(apiKey, question, model);
       if (result.ok) {
@@ -285,11 +280,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           error: "API 키 권한이 없어요. Google AI Studio에서 새 키를 만들고 Vercel에 다시 넣어 주세요.",
         });
       }
-      // 404/400 → 모델이 검색 미지원일 수 있음 → 다음 모델
-      lastError = `검색 응답 오류(${result.status}). 다른 모델로 시도 중이에요.";
+      lastError = `검색 응답 오류(${result.status}). 다른 모델로 시도 중이에요.`;
     }
 
-    // 3) 검색 실패 시 일반 생성으로 한 번 더
     for (const model of MODELS) {
       const result = await callGeminiPlain(apiKey, question, model);
       if (result.ok) {
