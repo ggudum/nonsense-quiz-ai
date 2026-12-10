@@ -2,6 +2,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 
 type Classic = { test: (q: string) => boolean; answer: string; note: string };
 
+// 초고속 응답용 대표 퀴즈 (인터넷 검색 없이 즉시)
 const CLASSICS: Classic[] = [
   {
     test: (q) => q.includes("뜨거운") && q.includes("과일"),
@@ -45,54 +46,31 @@ const CLASSICS: Classic[] = [
     answer: "형광펜!",
     note: "형을 광적으로 좋아하는 동생 → 형광펜이라는 말장난이에요.",
   },
-  {
-    test: (q) => q.includes("바나나") && (q.includes("웃") || q.includes("웃음")),
-    answer: "바나나킥!",
-    note: "바나나가 웃으면 킥, 바나나킥이에요.",
-  },
-  {
-    test: (q) => q.includes("사과") && (q.includes("웃") || q.includes("웃음")),
-    answer: "풋사과!",
-    note: "사과가 웃으면 풋, 풋사과예요.",
-  },
-  {
-    test: (q) => q.includes("신이") && q.includes("화가"),
-    answer: "신발!",
-    note: "신이 화가 나면 신발이에요.",
-  },
-  {
-    test: (q) => q.includes("반성문") && (q.includes("색") || q.includes("색깔")),
-    answer: "핑크색!",
-    note: "반성문은 핑크색(핑계)이라는 말장난이에요.",
-  },
-  {
-    test: (q) => q.includes("가장") && q.includes("작은") && q.includes("바다"),
-    answer: "눈물!",
-    note: "세상에서 가장 작은 바다는 눈물이에요.",
-  },
 ];
 
+// 검색 그라운딩이 되는 최신 모델 우선
 const MODELS = [
   "gemini-3.5-flash-lite",
   "gemini-3.8-flash",
   "gemini-3.6-flash",
-  "gemini-3-flash-preview",
   "gemini-2.0-flash",
   "gemini-flash-latest",
 ];
 
-const SYSTEM = `너는 한국 넌센스 퀴즈 정답만 짧게 말하는 도우미야.
+const SYSTEM = `너는 한국어 넌센스 퀴즈 정답 검색기다.
 
-규칙:
-- 널리 알려진 말장난 정답만.
-- "형을 좋아하는 동생" 질문의 정답은 반드시 "형광펜!". "형광등"이라고 하지 마.
-- answer는 20자 안쪽, 단어 + !
-- note는 말장난 한 줄.
-- 모르면 {"answer":"잘 모르겠어요. 다시 질문해 주세요!","note":""}
-- JSON만. 키는 answer, note.
+반드시:
+1) 구글 검색으로 같은 한국어 넌센스 퀴즈의 정답을 찾는다.
+2) 블로그·유튜브·퀴즈 사이트에서 가장 많이 나오는 정답 하나만 고른다.
+3) answer는 짧은 정답 + ! (20자 안).
+4) note는 왜 그 답인지 한 줄.
+5) 검색으로도 못 찾으면 {"answer":"잘 모르겠어요. 다시 질문해 주세요!","note":""}
+6) JSON만 출력. 키는 answer, note.
 
 예:
+질문: 왕이 넘어지면?
 {"answer":"킹콩!","note":"킹(king)이 콩 하고 넘어져요."}
+질문: 형을 좋아하는 동생은?
 {"answer":"형광펜!","note":"형을 광적으로 좋아하는 동생이에요."}`;
 
 function squash(value: string): string {
@@ -150,38 +128,65 @@ function extractText(data: unknown): string {
   return parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("").trim();
 }
 
-async function listGenerateModels(apiKey: string): Promise<string[]> {
+async function callGeminiSearch(
+  apiKey: string,
+  question: string,
+  model: string,
+): Promise<{ ok: true; text: string } | { ok: false; status: number; detail: string }> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  // Google Search 그라운딩으로 인터넷에서 정답 검색
+  const body = {
+    contents: [
+      {
+        role: "user",
+        parts: [
+          {
+            text: `${SYSTEM}\n\n다음 넌센스 퀴즈를 인터넷에서 검색해 가장 흔한 정답만 JSON으로 답해.\n질문: ${question}\n검색어 예: "${question} 넌센스 퀴즈 정답"`,
+          },
+        ],
+      },
+    ],
+    tools: [{ google_search: {} }],
+    generationConfig: {
+      temperature: 0.1,
+      maxOutputTokens: 220,
+    },
+  };
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  const rawText = await res.text();
+  let data: unknown = null;
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(url);
-    if (!res.ok) return [];
-    const data = (await res.json()) as {
-      models?: { name?: string; supportedGenerationMethods?: string[] }[];
-    };
-    const names: string[] = [];
-    for (const m of data.models ?? []) {
-      const methods = m.supportedGenerationMethods ?? [];
-      if (!methods.includes("generateContent")) continue;
-      const name = (m.name ?? "").replace(/^models\//, "");
-      if (!name || name.includes("embed") || name.includes("tts") || name.includes("image")) continue;
-      names.push(name);
-    }
-    names.sort((a, b) => {
-      const score = (n: string) =>
-        (n.includes("flash-lite") ? 0 : n.includes("flash") ? 1 : 2) +
-        (n.includes("3.5") || n.includes("3.8") || n.includes("3.6") ? 0 : 3);
-      return score(a) - score(b);
-    });
-    return names.slice(0, 8);
+    data = JSON.parse(rawText);
   } catch {
-    return [];
+    data = null;
   }
+
+  if (!res.ok) {
+    // google_search 미지원 모델이면 tools 없이 재시도는 호출부에서
+    const msg =
+      data && typeof data === "object" && "error" in data
+        ? String((data as { error?: { message?: string } }).error?.message ?? rawText).slice(0, 220)
+        : rawText.slice(0, 220);
+    return { ok: false, status: res.status, detail: msg };
+  }
+
+  const text = extractText(data);
+  if (!text) return { ok: false, status: 502, detail: "empty model response" };
+  return { ok: true, text };
 }
 
-async function callGemini(apiKey: string, question: string, model: string): Promise<
-  | { ok: true; text: string }
-  | { ok: false; status: number; detail: string }
-> {
+async function callGeminiPlain(
+  apiKey: string,
+  question: string,
+  model: string,
+): Promise<{ ok: true; text: string } | { ok: false; status: number; detail: string }> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const res = await fetch(url, {
@@ -191,12 +196,16 @@ async function callGemini(apiKey: string, question: string, model: string): Prom
       contents: [
         {
           role: "user",
-          parts: [{ text: `${SYSTEM}\n\n질문: ${question}` }],
+          parts: [
+            {
+              text: `${SYSTEM}\n\n질문: ${question}\n(가능하면 알려진 한국어 넌센스 퀴즈 정답으로)`,
+            },
+          ],
         },
       ],
       generationConfig: {
-        temperature: 0.05,
-        maxOutputTokens: 160,
+        temperature: 0.1,
+        maxOutputTokens: 200,
       },
     }),
   });
@@ -212,15 +221,13 @@ async function callGemini(apiKey: string, question: string, model: string): Prom
   if (!res.ok) {
     const msg =
       data && typeof data === "object" && "error" in data
-        ? String((data as { error?: { message?: string } }).error?.message ?? rawText).slice(0, 200)
-        : rawText.slice(0, 200);
+        ? String((data as { error?: { message?: string } }).error?.message ?? rawText).slice(0, 220)
+        : rawText.slice(0, 220);
     return { ok: false, status: res.status, detail: msg };
   }
 
   const text = extractText(data);
-  if (!text) {
-    return { ok: false, status: 502, detail: "empty model response" };
-  }
+  if (!text) return { ok: false, status: 502, detail: "empty model response" };
   return { ok: true, text };
 }
 
@@ -237,6 +244,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(400).json({ ok: false, error: "질문이 너무 짧아요. 다시 말씀해 주세요." });
   }
 
+  // 1) 대표 퀴즈는 즉시
   const known = classicAnswer(question);
   if (known) {
     return res.status(200).json({ ok: true, answer: known.answer, note: known.note });
@@ -251,27 +259,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
-    const discovered = await listGenerateModels(apiKey);
-    const models = [...new Set([...MODELS, ...discovered])];
-
     let lastError = "정답을 가져오지 못했어요. 다시 질문해 주세요.";
 
-    for (const model of models) {
-      const result = await callGemini(apiKey, question, model);
+    // 2) 인터넷 검색(그라운딩) 우선
+    for (const model of MODELS) {
+      const result = await callGeminiSearch(apiKey, question, model);
       if (result.ok) {
         const parsed = parseAnswer(result.text);
         if (parsed) {
-          // 형광등만 차단, 형광펜은 허용
-          if (parsed.answer.replace(/\s/g, "").includes("형광등")) {
-            return res.status(200).json({
-              ok: true,
-              answer: "형광펜!",
-              note: "형을 광적으로 좋아하는 동생 → 형광펜이에요.",
-            });
-          }
           return res.status(200).json({ ok: true, answer: parsed.answer, note: parsed.note });
         }
-        lastError = "답변 형식을 이해하지 못했어요. 다시 질문해 주세요.";
+        lastError = "검색 결과를 이해하지 못했어요. 다시 질문해 주세요.";
         continue;
       }
 
@@ -287,13 +285,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           error: "API 키 권한이 없어요. Google AI Studio에서 새 키를 만들고 Vercel에 다시 넣어 주세요.",
         });
       }
-      if (result.status === 404) {
-        lastError =
-          "이 API 키로 쓸 수 있는 모델이 없어요. AI Studio에서 키를 다시 만들고, 무료 사용량/프로젝트를 확인해 주세요.";
-        continue;
-      }
+      // 404/400 → 모델이 검색 미지원일 수 있음 → 다음 모델
+      lastError = `검색 응답 오류(${result.status}). 다른 모델로 시도 중이에요.";
+    }
 
-      lastError = `AI 응답 오류(${result.status}). 키 설정을 확인해 주세요.`;
+    // 3) 검색 실패 시 일반 생성으로 한 번 더
+    for (const model of MODELS) {
+      const result = await callGeminiPlain(apiKey, question, model);
+      if (result.ok) {
+        const parsed = parseAnswer(result.text);
+        if (parsed) {
+          return res.status(200).json({ ok: true, answer: parsed.answer, note: parsed.note });
+        }
+      }
+      if (result.status === 429) {
+        return res.status(200).json({
+          ok: false,
+          error: "질문한 사람이 많아 잠시 쉬어야 해요. 조금 뒤에 다시 물어봐 주세요.",
+        });
+      }
     }
 
     return res.status(200).json({ ok: false, error: lastError });
