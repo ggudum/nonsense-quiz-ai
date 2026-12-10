@@ -1,0 +1,81 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paper: #f3efe6;
+  --color-card: #fffdf8;
+  --color-ink: #1c1612;
+  --color-muted: #5e564e;
+  --color-cinnabar: #b4331c;
+  --color-line: #e4ddd0;
+  --font-sans: "IBM Plex Sans KR", system-ui, sans-serif;
+  --font-display: "Song Myung", serif;
+  --radius-card: 1.25rem;
+}
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  html,
+  body {
+    background: var(--color-paper);
+    color: var(--color-ink);
+  }
+
+  body {
+    min-height: 100dvh;
+    font-family: var(--font-sans);
+  }
+}
+
+@keyframes listen-pulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.42;
+  }
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+
+.listen-ring {
+  animation: listen-pulse 1.6s ease-out infinite;
+}
+
+.listen-ring-late {
+  animation-delay: 0.55s;
+}
+
+@keyframes answer-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.answer-in {
+  animation: answer-in 280ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .listen-ring,
+  .answer-in {
+    animation: none;
+  }
+
+  .listen-ring {
+    opacity: 0.22;
+  }
+}
