@@ -2,7 +2,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 
 type Classic = { test: (q: string) => boolean; answer: string; note: string };
 
-// 초고속 응답용 대표 퀴즈 (인터넷 검색 없이 즉시)
+// 초고속 응답용 대표 퀴즈 (API/검색 없이 즉시)
 const CLASSICS: Classic[] = [
   {
     test: (q) => q.includes("뜨거운") && q.includes("과일"),
@@ -46,12 +46,43 @@ const CLASSICS: Classic[] = [
     answer: "형광펜!",
     note: "형을 광적으로 좋아하는 동생 → 형광펜이라는 말장난이에요.",
   },
+  {
+    test: (q) =>
+      (q.includes("미국") && q.includes("비")) ||
+      (q.includes("미국") && q.includes("비가")),
+    answer: "워싱턴!",
+    note: "Wash(씻다/비 관련) + ton → 워싱턴이라는 말장난이에요.",
+  },
+  {
+    test: (q) => q.includes("바나나") && (q.includes("웃") || q.includes("웃음")),
+    answer: "바나나킥!",
+    note: "바나나가 웃으면 킥, 바나나킥이에요.",
+  },
+  {
+    test: (q) => q.includes("사과") && (q.includes("웃") || q.includes("웃음")),
+    answer: "풋사과!",
+    note: "사과가 웃으면 풋, 풋사과예요.",
+  },
+  {
+    test: (q) => q.includes("신이") && q.includes("화가"),
+    answer: "신발!",
+    note: "신이 화가 나면 신발이에요.",
+  },
+  {
+    test: (q) => q.includes("반성문") && (q.includes("색") || q.includes("색깔")),
+    answer: "핑크색!",
+    note: "반성문은 핑크색(핑계)이라는 말장난이에요.",
+  },
+  {
+    test: (q) => q.includes("가장") && q.includes("작은") && q.includes("바다"),
+    answer: "눈물!",
+    note: "세상에서 가장 작은 바다는 눈물이에요.",
+  },
 ];
 
 const MODELS = [
   "gemini-3.5-flash-lite",
   "gemini-3.8-flash",
-  "gemini-3.6-flash",
   "gemini-2.0-flash",
   "gemini-flash-latest",
 ];
@@ -60,17 +91,15 @@ const SYSTEM = `너는 한국어 넌센스 퀴즈 정답 검색기다.
 
 반드시:
 1) 구글 검색으로 같은 한국어 넌센스 퀴즈의 정답을 찾는다.
-2) 블로그·유튜브·퀴즈 사이트에서 가장 많이 나오는 정답 하나만 고른다.
+2) 가장 많이 나오는 정답 하나만.
 3) answer는 짧은 정답 + ! (20자 안).
 4) note는 왜 그 답인지 한 줄.
-5) 검색으로도 못 찾으면 {"answer":"잘 모르겠어요. 다시 질문해 주세요!","note":""}
-6) JSON만 출력. 키는 answer, note.
+5) 못 찾으면 {"answer":"잘 모르겠어요. 다시 질문해 주세요!","note":""}
+6) JSON만. 키는 answer, note.
 
 예:
-질문: 왕이 넘어지면?
 {"answer":"킹콩!","note":"킹(king)이 콩 하고 넘어져요."}
-질문: 형을 좋아하는 동생은?
-{"answer":"형광펜!","note":"형을 광적으로 좋아하는 동생이에요."}`;
+{"answer":"워싱턴!","note":"미국에 비가 오면 워싱턴(Wash+ton)이에요."}`;
 
 function squash(value: string): string {
   return value.replace(/\s+/g, "").replace(/[?.!…,~"'“”']/g, "");
@@ -127,104 +156,50 @@ function extractText(data: unknown): string {
   return parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("").trim();
 }
 
-async function callGeminiSearch(
+async function callGemini(
   apiKey: string,
   question: string,
   model: string,
-): Promise<{ ok: true; text: string } | { ok: false; status: number; detail: string }> {
+  withSearch: boolean,
+): Promise<{ ok: true; text: string } | { ok: false; status: number }> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-  const body = {
+  const payload: Record<string, unknown> = {
     contents: [
       {
         role: "user",
         parts: [
           {
-            text: `${SYSTEM}\n\n다음 넌센스 퀴즈를 인터넷에서 검색해 가장 흔한 정답만 JSON으로 답해.\n질문: ${question}\n검색어 예: "${question} 넌센스 퀴즈 정답"`,
+            text: withSearch
+              ? `${SYSTEM}\n\n다음 넌센스 퀴즈를 검색해 가장 흔한 정답만 JSON으로.\n질문: ${question}`
+              : `${SYSTEM}\n\n질문: ${question}`,
           },
         ],
       },
     ],
-    tools: [{ google_search: {} }],
     generationConfig: {
       temperature: 0.1,
-      maxOutputTokens: 220,
+      maxOutputTokens: 200,
     },
   };
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-  const rawText = await res.text();
-  let data: unknown = null;
-  try {
-    data = JSON.parse(rawText);
-  } catch {
-    data = null;
+  if (withSearch) {
+    payload.tools = [{ google_search: {} }];
   }
-
-  if (!res.ok) {
-    const msg =
-      data && typeof data === "object" && "error" in data
-        ? String((data as { error?: { message?: string } }).error?.message ?? rawText).slice(0, 220)
-        : rawText.slice(0, 220);
-    return { ok: false, status: res.status, detail: msg };
-  }
-
-  const text = extractText(data);
-  if (!text) return { ok: false, status: 502, detail: "empty model response" };
-  return { ok: true, text };
-}
-
-async function callGeminiPlain(
-  apiKey: string,
-  question: string,
-  model: string,
-): Promise<{ ok: true; text: string } | { ok: false; status: number; detail: string }> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [
-        {
-          role: "user",
-          parts: [
-            {
-              text: `${SYSTEM}\n\n질문: ${question}\n(가능하면 알려진 한국어 넌센스 퀴즈 정답으로)`,
-            },
-          ],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.1,
-        maxOutputTokens: 200,
-      },
-    }),
+    body: JSON.stringify(payload),
   });
 
-  const rawText = await res.text();
-  let data: unknown = null;
-  try {
-    data = JSON.parse(rawText);
-  } catch {
-    data = null;
-  }
-
   if (!res.ok) {
-    const msg =
-      data && typeof data === "object" && "error" in data
-        ? String((data as { error?: { message?: string } }).error?.message ?? rawText).slice(0, 220)
-        : rawText.slice(0, 220);
-    return { ok: false, status: res.status, detail: msg };
+    return { ok: false, status: res.status };
   }
 
+  const data: unknown = await res.json();
   const text = extractText(data);
-  if (!text) return { ok: false, status: 502, detail: "empty model response" };
+  if (!text) return { ok: false, status: 502 };
   return { ok: true, text };
 }
 
@@ -241,6 +216,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(400).json({ ok: false, error: "질문이 너무 짧아요. 다시 말씀해 주세요." });
   }
 
+  // 대표 퀴즈는 API 없이 즉시
   const known = classicAnswer(question);
   if (known) {
     return res.status(200).json({ ok: true, answer: known.answer, note: known.note });
@@ -255,36 +231,35 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
 
   try {
-    let lastError = "정답을 가져오지 못했어요. 다시 질문해 주세요.";
-
+    // 검색 1회만 먼저 시도 (사용량 절약)
     for (const model of MODELS) {
-      const result = await callGeminiSearch(apiKey, question, model);
+      const result = await callGemini(apiKey, question, model, true);
       if (result.ok) {
         const parsed = parseAnswer(result.text);
         if (parsed) {
           return res.status(200).json({ ok: true, answer: parsed.answer, note: parsed.note });
         }
-        lastError = "검색 결과를 이해하지 못했어요. 다시 질문해 주세요.";
-        continue;
+        break;
       }
-
       if (result.status === 429) {
         return res.status(200).json({
           ok: false,
-          error: "질문한 사람이 많아 잠시 쉬어야 해요. 조금 뒤에 다시 물어봐 주세요.",
+          error:
+            "지금은 AI 사용량이 많아요. 1~2분 뒤에 다시 물어보거나, 대표 퀴즈(왕이 넘어지면 등)로 먼저 해보세요.",
         });
       }
       if (result.status === 401 || result.status === 403) {
         return res.status(200).json({
           ok: false,
-          error: "API 키 권한이 없어요. Google AI Studio에서 새 키를 만들고 Vercel에 다시 넣어 주세요.",
+          error: "API 키 권한이 없어요. Google AI Studio에서 새 키를 확인해 주세요.",
         });
       }
-      lastError = `검색 응답 오류(${result.status}). 다른 모델로 시도 중이에요.`;
+      // 400/404 → 다음 모델
     }
 
+    // 검색 실패 시 일반 호출 1회
     for (const model of MODELS) {
-      const result = await callGeminiPlain(apiKey, question, model);
+      const result = await callGemini(apiKey, question, model, false);
       if (result.ok) {
         const parsed = parseAnswer(result.text);
         if (parsed) {
@@ -294,12 +269,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (result.status === 429) {
         return res.status(200).json({
           ok: false,
-          error: "질문한 사람이 많아 잠시 쉬어야 해요. 조금 뒤에 다시 물어봐 주세요.",
+          error:
+            "지금은 AI 사용량이 많아요. 1~2분 뒤에 다시 물어보거나, 대표 퀴즈로 먼저 해보세요.",
         });
       }
+      if (result.ok === false && (result.status === 400 || result.status === 404)) continue;
+      break;
     }
 
-    return res.status(200).json({ ok: false, error: lastError });
+    return res.status(200).json({
+      ok: false,
+      error: "정답을 찾지 못했어요. 잠시 후 다시 질문해 주세요.",
+    });
   } catch {
     return res.status(200).json({ ok: false, error: "인터넷 연결을 확인해 주세요." });
   }
