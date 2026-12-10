@@ -59,6 +59,13 @@ const SYSTEM = `너는 한국어 넌센스 퀴즈 진행자야. 말장난과 언
 질문: 왕이 넘어지면 뭐라고 할까?
 {"answer":"킹콩!","note":"킹(king)이 콩 하고 넘어져요."}`;
 
+const MODELS = [
+  "gemini-2.0-flash",
+  "gemini-2.0-flash-lite",
+  "gemini-flash-latest",
+  "gemini-1.5-flash",
+];
+
 function squash(value: string): string {
   return value.replace(/\s+/g, "").replace(/[?.!…,~"'“”']/g, "");
 }
@@ -72,7 +79,7 @@ function classicAnswer(question: string): { answer: string; note: string } | nul
 }
 
 function parseAnswer(raw: string): { answer: string; note: string } | null {
-  const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/g, "");
   const start = cleaned.indexOf("{");
   const end = cleaned.lastIndexOf("}");
   const jsonText = start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned;
@@ -90,14 +97,84 @@ function parseAnswer(raw: string): { answer: string; note: string } | null {
   }
 }
 
+function readBody(req: VercelRequest): { question?: string } {
+  const raw = req.body;
+  if (!raw) return {};
+  if (typeof raw === "string") {
+    try {
+      return JSON.parse(raw) as { question?: string };
+    } catch {
+      return {};
+    }
+  }
+  if (typeof raw === "object") return raw as { question?: string };
+  return {};
+}
+
+function extractText(data: unknown): string {
+  if (!data || typeof data !== "object") return "";
+  const candidates = (data as { candidates?: unknown }).candidates;
+  if (!Array.isArray(candidates) || candidates.length === 0) return "";
+  const content = (candidates[0] as { content?: { parts?: { text?: string }[] } })?.content;
+  const parts = content?.parts;
+  if (!Array.isArray(parts)) return "";
+  return parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("").trim();
+}
+
+async function callGemini(apiKey: string, question: string, model: string): Promise<
+  | { ok: true; text: string }
+  | { ok: false; status: number; detail: string }
+> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      contents: [
+        {
+          role: "user",
+          parts: [{ text: `${SYSTEM}\n\n질문: ${question}` }],
+        },
+      ],
+      generationConfig: {
+        temperature: 0.2,
+        maxOutputTokens: 256,
+      },
+    }),
+  });
+
+  const rawText = await res.text();
+  let data: unknown = null;
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    data = null;
+  }
+
+  if (!res.ok) {
+    const msg =
+      data && typeof data === "object" && "error" in data
+        ? String((data as { error?: { message?: string } }).error?.message ?? rawText).slice(0, 200)
+        : rawText.slice(0, 200);
+    return { ok: false, status: res.status, detail: msg };
+  }
+
+  const text = extractText(data);
+  if (!text) {
+    return { ok: false, status: 502, detail: "empty model response" };
+  }
+  return { ok: true, text };
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
     return res.status(405).json({ ok: false, error: "POST 만 사용할 수 있어요." });
   }
 
-  const question =
-    typeof req.body?.question === "string" ? req.body.question.trim().slice(0, 200) : "";
+  const body = readBody(req);
+  const question = typeof body.question === "string" ? body.question.trim().slice(0, 200) : "";
 
   if (question.length < 2) {
     return res.status(400).json({ ok: false, error: "질문이 너무 짧아요. 다시 말씀해 주세요." });
@@ -108,68 +185,50 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).json({ ok: true, answer: known.answer, note: known.note });
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
   if (!apiKey) {
-    return res.status(500).json({
+    return res.status(200).json({
       ok: false,
-      error: "지금은 정답을 찾을 수 없어요. (API 키 설정을 확인해 주세요)",
+      error: "API 키가 없어요. Vercel 환경 변수에 GEMINI_API_KEY 를 넣고 다시 배포해 주세요.",
     });
   }
 
   try {
-    const url =
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent";
+    let lastError = "정답을 가져오지 못했어요. 다시 질문해 주세요.";
 
-    const geminiRes = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: SYSTEM }] },
-        contents: [{ role: "user", parts: [{ text: question }] }],
-        generationConfig: {
-          temperature: 0.2,
-          maxOutputTokens: 200,
-          responseMimeType: "application/json",
-        },
-      }),
-    });
+    for (const model of MODELS) {
+      const result = await callGemini(apiKey, question, model);
+      if (result.ok) {
+        const parsed = parseAnswer(result.text);
+        if (parsed) {
+          return res.status(200).json({ ok: true, answer: parsed.answer, note: parsed.note });
+        }
+        lastError = "답변 형식을 이해하지 못했어요. 다시 질문해 주세요.";
+        continue;
+      }
 
-    if (!geminiRes.ok) {
-      if (geminiRes.status === 429) {
+      if (result.status === 429) {
         return res.status(200).json({
           ok: false,
           error: "질문한 사람이 많아 잠시 쉬어야 해요. 조금 뒤에 다시 물어봐 주세요.",
         });
       }
-      if (geminiRes.status === 401 || geminiRes.status === 403) {
+      if (result.status === 401 || result.status === 403) {
         return res.status(200).json({
           ok: false,
-          error: "AI 연결 권한이 없어요. API 키를 확인해 주세요.",
+          error: "API 키 권한이 없어요. Google AI Studio에서 새 키를 만들고 Vercel에 다시 넣어 주세요.",
         });
       }
-      return res.status(200).json({
-        ok: false,
-        error: "정답을 가져오지 못했어요. 다시 질문해 주세요.",
-      });
+      if (result.status === 404) {
+        // 모델 없음 → 다음 모델 시도
+        lastError = "사용 가능한 AI 모델을 찾는 중이에요. 잠시 후 다시 시도해 주세요.";
+        continue;
+      }
+
+      lastError = `AI 응답 오류(${result.status}). 키와 모델을 확인해 주세요.`;
     }
 
-    const data = (await geminiRes.json()) as {
-      candidates?: { content?: { parts?: { text?: string }[] } }[];
-    };
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-    const parsed = parseAnswer(text);
-
-    if (!parsed) {
-      return res.status(200).json({
-        ok: false,
-        error: "답변을 알아듣지 못했어요. 다시 질문해 주세요.",
-      });
-    }
-
-    return res.status(200).json({ ok: true, answer: parsed.answer, note: parsed.note });
+    return res.status(200).json({ ok: false, error: lastError });
   } catch {
     return res.status(200).json({ ok: false, error: "인터넷 연결을 확인해 주세요." });
   }
