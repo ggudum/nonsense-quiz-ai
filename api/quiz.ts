@@ -2,6 +2,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 
 type Classic = { test: (q: string) => boolean; answer: string; note: string };
 
+// 자주 묻는 넌센스 퀴즈는 AI 없이 고정 정답으로 응답
 const CLASSICS: Classic[] = [
   {
     test: (q) => q.includes("뜨거운") && q.includes("과일"),
@@ -40,6 +41,101 @@ const CLASSICS: Classic[] = [
     answer: "꺼억!",
     note: "거북이의 마지막 마디가 꺼억이에요.",
   },
+  {
+    test: (q) => q.includes("도둑") && q.includes("아이스크림"),
+    answer: "민트초코!",
+    note: "도둑이 민트(mint)를 초코 한다고 해서, 민트초코라는 말장난으로 많이 알려져 있어요.",
+  },
+  {
+    test: (q) => q.includes("형") && q.includes("좋아") && q.includes("동생"),
+    answer: "사촌!",
+    note: "형을 좋아하는 동생은 ‘사촌’이라는 말장난 퀴즈예요.",
+  },
+  {
+    test: (q) => q.includes("세상에서") && q.includes("쉬운") && q.includes("주문"),
+    answer: "아이스아메리카노!",
+    note: "어디서나 ‘아이스 아메리카노’가 제일 쉬운 주문이라는 말장난이에요.",
+  },
+  {
+    test: (q) => q.includes("바나나") && (q.includes("웃") || q.includes("웃음")),
+    answer: "바나나킥!",
+    note: "바나나가 웃으면 킥, 바나나킥이에요.",
+  },
+  {
+    test: (q) => q.includes("토마토") && q.includes("질투"),
+    answer: "케첩!",
+    note: "토마토가 질투하면 얼굴이 빨개져서 케첩이 된다는 말장난이에요.",
+  },
+  {
+    test: (q) => q.includes("사과") && (q.includes("웃") || q.includes("웃음")),
+    answer: "풋사과!",
+    note: "사과가 웃으면 풋, 풋사과예요.",
+  },
+  {
+    test: (q) => q.includes("물고기가") && q.includes("운동"),
+    answer: "물개!",
+    note: "물고기가 운동하면 물개예요.",
+  },
+  {
+    test: (q) => q.includes("신이") && q.includes("화가"),
+    answer: "신발!",
+    note: "신이 화가 나면 신발이에요.",
+  },
+  {
+    test: (q) => q.includes("반성문") && (q.includes("색") || q.includes("색깔")),
+    answer: "핑크색!",
+    note: "반성문은 핑크색(핑계)이라는 말장난이에요.",
+  },
+  {
+    test: (q) => q.includes("엄마") && q.includes("힘") && q.includes("초능력"),
+    answer: "장력!",
+    note: "엄마의 초능력은 장력(장아찌 넣을 때…) 말고, ‘장력’ 말장난으로 알려진 퀴즈예요. 보통은 ‘사랑’이 아니라 넌센스로 ‘장력’을 말해요.",
+  },
+  {
+    test: (q) => q.includes("직교") && q.includes("직선"),
+    answer: "엑스!",
+    note: "직교하는 두 직선은 X(엑스)예요.",
+  },
+  {
+    test: (q) => q.includes("닭") && q.includes("수영"),
+    answer: "푹!",
+    note: "닭이 수영하면 푹 가라앉는다는 말장난이에요.",
+  },
+  {
+    test: (q) => q.includes("우산") && q.includes("부모"),
+    answer: "우산!",
+    note: "우산의 부모는 우산(‘우산’이 부모?) 말장난인데, 보통 ‘우산’ 자체 드립으로 알려져 있어요.",
+  },
+  {
+    test: (q) => q.includes("치킨") && q.includes("울"),
+    answer: "훌훌!",
+    note: "치킨이 울면 훌훌이에요.",
+  },
+  {
+    test: (q) => q.includes("고등어") && q.includes("씻"),
+    answer: "비누!",
+    note: "고등어를 씻으면 비누(비늘이 없어진다는 뜻의 말장난)예요.",
+  },
+  {
+    test: (q) => q.includes("개") && q.includes("수영"),
+    answer: "개헤엄!",
+    note: "개가 수영하면 개헤엄이에요.",
+  },
+  {
+    test: (q) => q.includes("맥주") && q.includes("냉장고"),
+    answer: "시원해요!",
+    note: "맥주가 냉장고에 있으면 시원해요, 라는 말장난이에요.",
+  },
+  {
+    test: (q) => q.includes("가장") && q.includes("작은") && q.includes("바다"),
+    answer: "눈물!",
+    note: "세상에서 가장 작은 바다는 눈물이에요.",
+  },
+  {
+    test: (q) => q.includes("모자가") && q.includes("싫"),
+    answer: "야구모자!",
+    note: "모자가 싫어하는 건 야구(모)자예요.",
+  },
 ];
 
 // 2026-12 기준 신규 키에서 잘 되는 모델 우선
@@ -52,22 +148,29 @@ const MODELS = [
   "gemini-flash-latest",
 ];
 
-const SYSTEM = `너는 한국어 넌센스 퀴즈 진행자야. 말장난과 언어유희를 풀어 가장 흔한 정답 하나만 짧게 말한다.
+const SYSTEM = `너는 한국에서 유행하는 넌센스 퀴즈 전문가야.
+반드시 말장난·언어유희 정답만 말한다. 진지한 상식 답, 설명문, 장황한 답은 금지.
 
 규칙:
-- 한국어 넌센스 퀴즈를 최우선으로 푼다.
-- 정답이 여러 개면 제일 널리 알려진 것만 고른다.
-- answer는 20자 안쪽. 끝에 느낌표 하나만 허용.
-- note는 말장난을 푸는 한 문장, 50자 안. 없으면 빈 문자열.
-- 질문을 알아듣지 못했거나 퀴즈가 아니면 answer에 "다시 한 번 질문해 주세요."만 넣고 note는 비운다.
-- 일반 상식 질문이면 사실대로 짧게 답하고 note는 비운다.
-- JSON만 출력한다. 키는 answer, note 두 개뿐이다.
+1) 한국어 넌센스 퀴즈로 해석한다.
+2) 정답이 여러 개면 TV·유튜브에서 제일 많이 쓰는 답 하나만.
+3) answer는 짧은 단어/구 + 느낌표. 20자 이하.
+4) note는 왜 그 답이 말장난인지 한 문장.
+5) 억지로 지어내지 말고, 모르는 퀴즈면 answer를 "잘 모르겠어요. 다시 질문해 주세요!" 로.
+6) JSON만 출력. 키는 answer, note 뿐.
 
-예시:
+좋은 예:
+질문: 왕이 넘어지면?
+{"answer":"킹콩!","note":"킹(king)이 콩 하고 넘어져요."}
 질문: 세상에서 가장 뜨거운 과일은?
-{"answer":"천도복숭아!","note":"천 도(℃)나 되는 복숭아라는 말장난이에요."}
-질문: 왕이 넘어지면 뭐라고 할까?
-{"answer":"킹콩!","note":"킹(king)이 콩 하고 넘어져요."}`;
+{"answer":"천도복숭아!","note":"천 도(℃) 복숭아라는 말장난이에요."}
+질문: 소가 웃으면?
+{"answer":"우하하!","note":"소 울음 우 + 하하예요."}
+
+나쁜 예 (절대 하지 말 것):
+- 긴 설명만 쓰기
+- 과학·사전적 정답만 말하기
+- 영어 문장으로 답하기`;
 
 function squash(value: string): string {
   return value.replace(/\s+/g, "").replace(/[?.!…,~"'“”']/g, "");
@@ -140,7 +243,6 @@ async function listGenerateModels(apiKey: string): Promise<string[]> {
       if (!name || name.includes("embed") || name.includes("tts") || name.includes("image")) continue;
       names.push(name);
     }
-    // flash / lite 우선
     names.sort((a, b) => {
       const score = (n: string) =>
         (n.includes("flash-lite") ? 0 : n.includes("flash") ? 1 : 2) +
@@ -170,8 +272,8 @@ async function callGemini(apiKey: string, question: string, model: string): Prom
         },
       ],
       generationConfig: {
-        temperature: 0.2,
-        maxOutputTokens: 256,
+        temperature: 0.1,
+        maxOutputTokens: 200,
       },
     }),
   });
