@@ -2,8 +2,6 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 
 type Classic = { test: (q: string) => boolean; answer: string; note: string };
 
-// 자주 묻는 넌센스 퀴즈는 AI 없이 고정 정답으로 응답
-// (사용자가 원하는 정답으로 계속 보완 가능)
 const CLASSICS: Classic[] = [
   {
     test: (q) => q.includes("뜨거운") && q.includes("과일"),
@@ -43,6 +41,11 @@ const CLASSICS: Classic[] = [
     note: "거북이의 마지막 마디가 꺼억이에요.",
   },
   {
+    test: (q) => q.includes("형") && q.includes("좋아") && q.includes("동생"),
+    answer: "형광펜!",
+    note: "형을 광적으로 좋아하는 동생 → 형광펜이라는 말장난이에요.",
+  },
+  {
     test: (q) => q.includes("바나나") && (q.includes("웃") || q.includes("웃음")),
     answer: "바나나킥!",
     note: "바나나가 웃으면 킥, 바나나킥이에요.",
@@ -67,11 +70,6 @@ const CLASSICS: Classic[] = [
     answer: "눈물!",
     note: "세상에서 가장 작은 바다는 눈물이에요.",
   },
-  {
-    test: (q) => q.includes("개") && q.includes("헤엄"),
-    answer: "개헤엄!",
-    note: "개가 하는 수영은 개헤엄이에요.",
-  },
 ];
 
 const MODELS = [
@@ -85,21 +83,17 @@ const MODELS = [
 
 const SYSTEM = `너는 한국 넌센스 퀴즈 정답만 짧게 말하는 도우미야.
 
-매우 중요:
-- "형광등", "형광펜" 같은 억지 말장난은 금지.
-- "형을 좋아하는 동생" 류 질문에 형광등/형광펜이라고 답하지 마.
-- 널리 알려진 정답이 확실할 때만 답하고, 애매하면 answer에 "잘 모르겠어요. 다시 질문해 주세요!" 만 넣어.
-- 진지한 상식 답·긴 설명 금지.
-- answer는 20자 안쪽, 가능하면 단어 + !
-- note는 말장난 한 줄. 모르면 빈 문자열.
+규칙:
+- 널리 알려진 말장난 정답만.
+- "형을 좋아하는 동생" 질문의 정답은 반드시 "형광펜!". "형광등"이라고 하지 마.
+- answer는 20자 안쪽, 단어 + !
+- note는 말장난 한 줄.
+- 모르면 {"answer":"잘 모르겠어요. 다시 질문해 주세요!","note":""}
 - JSON만. 키는 answer, note.
 
-좋은 예:
+예:
 {"answer":"킹콩!","note":"킹(king)이 콩 하고 넘어져요."}
-{"answer":"천도복숭아!","note":"천 도(℃) 복숭아 말장난이에요."}
-
-애매할 때:
-{"answer":"잘 모르겠어요. 다시 질문해 주세요!","note":""}`;
+{"answer":"형광펜!","note":"형을 광적으로 좋아하는 동생이에요."}`;
 
 function squash(value: string): string {
   return value.replace(/\s+/g, "").replace(/[?.!…,~"'“”']/g, "");
@@ -267,13 +261,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (result.ok) {
         const parsed = parseAnswer(result.text);
         if (parsed) {
-          // 사용자가 싫어하는 억지 답 차단
-          const a = parsed.answer.replace(/\s/g, "");
-          if (a.includes("형광등") || a.includes("형광펜")) {
+          // 형광등만 차단, 형광펜은 허용
+          if (parsed.answer.replace(/\s/g, "").includes("형광등")) {
             return res.status(200).json({
               ok: true,
-              answer: "잘 모르겠어요. 다시 질문해 주세요!",
-              note: "",
+              answer: "형광펜!",
+              note: "형을 광적으로 좋아하는 동생 → 형광펜이에요.",
             });
           }
           return res.status(200).json({ ok: true, answer: parsed.answer, note: parsed.note });
