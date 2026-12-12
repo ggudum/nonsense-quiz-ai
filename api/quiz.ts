@@ -184,8 +184,9 @@ async function callOpenRouter(
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
+        // HTTP 헤더는 ASCII 만 가능 — 한글 넣으면 ByteString 오류 남
         "HTTP-Referer": "https://nonsense-quiz-ai.vercel.app",
-        "X-Title": "넌센스 퀴즈 AI",
+        "X-Title": "Nonsense Quiz AI",
       },
       body: JSON.stringify({
         model,
@@ -207,15 +208,15 @@ async function callOpenRouter(
     }
 
     if (!res.ok) {
-      const msg =
-        data && typeof data === "object" && "error" in data
-          ? String(
-              (data as { error?: { message?: string } | string }).error &&
-                typeof (data as { error?: unknown }).error === "object"
-                ? (data as { error?: { message?: string } }).error?.message
-                : (data as { error?: string }).error ?? raw,
-            ).slice(0, 180)
-          : raw.slice(0, 180);
+      let msg = raw.slice(0, 180);
+      if (data && typeof data === "object" && "error" in data) {
+        const err = (data as { error?: unknown }).error;
+        if (typeof err === "string") msg = err.slice(0, 180);
+        else if (err && typeof err === "object" && "message" in err) {
+          const m = (err as { message?: unknown }).message;
+          if (typeof m === "string") msg = m.slice(0, 180);
+        }
+      }
       return { ok: false, status: res.status, detail: msg };
     }
 
