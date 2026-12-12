@@ -80,11 +80,10 @@ const CLASSICS: Classic[] = [
   },
 ];
 
-// OpenRouter 무료 텍스트 모델 (우선순위)
+// 사용자가 지정한 모델 우선, 실패 시에만 대체
 const MODELS = [
-  "google/gemma-4-31b-it:free",
-  "google/gemma-4-26b-a4b-it:free",
   "meta/muse-ember-1.1:free",
+  "google/gemma-4-31b-it:free",
   "openrouter/free",
 ];
 
@@ -240,7 +239,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         if (parsed) {
           return res.status(200).json({ ok: true, answer: parsed.answer, note: parsed.note });
         }
-        // 파싱 실패면 다음 모델
         continue;
       }
 
@@ -257,7 +255,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           error: "OpenRouter API 키 권한이 없어요. 키를 다시 확인해 주세요.",
         });
       }
-      // 404 등 → 다음 모델
     }
 
     return res.status(200).json({

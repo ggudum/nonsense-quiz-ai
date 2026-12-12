@@ -6,7 +6,7 @@
 
 | 구분 | 기술 |
 |------|------|
-| 텍스트 정답 | OpenRouter (예: `google/gemma-4-31b-it:free`) |
+| 텍스트 정답 | OpenRouter — `meta/muse-ember-1.1:free` |
 | 음성 답변 | 브라우저 TTS (추가 API 키 없음) |
 | 음성 인식 | Web Speech API (`ko-KR`) |
 
@@ -20,13 +20,13 @@
    - Production 체크
 4. **Deployments** → 최신 배포 **Redeploy**
 
-예전 `GEMINI_API_KEY` 는 더 이상 쓰지 않습니다. 지워도 됩니다.
+예전 `GEMINI_API_KEY` 는 더 이상 쓰지 않습니다.
 
 ## 주요 기능
 
 - 원형 마이크 버튼으로 한국어 음성 인식
 - 대표 넌센스 퀴즈 즉시 응답
-- OpenRouter 로 그 외 정답 생성 (서버에서만 키 사용)
+- OpenRouter(`meta/muse-ember-1.1:free`)로 그 외 정답 생성
 - 음성 답변 ON/OFF (브라우저가 텍스트를 읽어 줌)
 
 ## 보안
