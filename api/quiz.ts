@@ -2,7 +2,6 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 
 type Classic = { test: (q: string) => boolean; answer: string; note: string };
 
-// 대표 퀴즈는 API 없이 즉시 응답
 const CLASSICS: Classic[] = [
   {
     test: (q) => q.includes("뜨거운") && q.includes("과일"),
@@ -54,6 +53,12 @@ const CLASSICS: Classic[] = [
     note: "Wash + ton → 워싱턴이라는 말장난이에요.",
   },
   {
+    test: (q) =>
+      q.includes("빠른") && (q.includes("닭") || q.includes("닭은")),
+    answer: "후다닥!",
+    note: "세상에서 가장 빠른 닭은 후다닥이에요.",
+  },
+  {
     test: (q) => q.includes("바나나") && (q.includes("웃") || q.includes("웃음")),
     answer: "바나나킥!",
     note: "바나나가 웃으면 킥, 바나나킥이에요.",
@@ -80,7 +85,6 @@ const CLASSICS: Classic[] = [
   },
 ];
 
-// 사용자가 지정한 모델 우선, 실패 시에만 대체
 const MODELS = [
   "meta/muse-ember-1.1:free",
   "google/gemma-4-31b-it:free",
@@ -99,8 +103,7 @@ const SYSTEM = `너는 한국어 넌센스 퀴즈 진행자야.
 
 예:
 {"answer":"킹콩!","note":"킹(king)이 콩 하고 넘어져요."}
-{"answer":"형광펜!","note":"형을 광적으로 좋아하는 동생이에요."}
-{"answer":"워싱턴!","note":"미국에 비가 오면 워싱턴(Wash+ton)이에요."}`;
+{"answer":"후다닥!","note":"세상에서 가장 빠른 닭은 후다닥이에요."}`;
 
 function squash(value: string): string {
   return value.replace(/\s+/g, "").replace(/[?.!…,~"'“”']/g, "");
@@ -174,34 +177,55 @@ async function callOpenRouter(
   apiKey: string,
   question: string,
   model: string,
-): Promise<{ ok: true; text: string } | { ok: false; status: number }> {
-  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-      "HTTP-Referer": "https://nonsense-quiz-ai.vercel.app",
-      "X-Title": "넌센스 퀴즈 AI",
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0.15,
-      max_tokens: 200,
-      messages: [
-        { role: "system", content: SYSTEM },
-        { role: "user", content: question },
-      ],
-    }),
-  });
+): Promise<{ ok: true; text: string } | { ok: false; status: number; detail: string }> {
+  try {
+    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://nonsense-quiz-ai.vercel.app",
+        "X-Title": "넌센스 퀴즈 AI",
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.15,
+        max_tokens: 200,
+        messages: [
+          { role: "system", content: SYSTEM },
+          { role: "user", content: question },
+        ],
+      }),
+    });
 
-  if (!res.ok) {
-    return { ok: false, status: res.status };
+    const raw = await res.text();
+    let data: unknown = null;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = null;
+    }
+
+    if (!res.ok) {
+      const msg =
+        data && typeof data === "object" && "error" in data
+          ? String(
+              (data as { error?: { message?: string } | string }).error &&
+                typeof (data as { error?: unknown }).error === "object"
+                ? (data as { error?: { message?: string } }).error?.message
+                : (data as { error?: string }).error ?? raw,
+            ).slice(0, 180)
+          : raw.slice(0, 180);
+      return { ok: false, status: res.status, detail: msg };
+    }
+
+    const text = extractOpenRouterText(data);
+    if (!text) return { ok: false, status: 502, detail: "empty response" };
+    return { ok: true, text };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "fetch failed";
+    return { ok: false, status: 0, detail: msg };
   }
-
-  const data: unknown = await res.json();
-  const text = extractOpenRouterText(data);
-  if (!text) return { ok: false, status: 502 };
-  return { ok: true, text };
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -227,41 +251,49 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).json({
       ok: false,
       error:
-        "API 키가 없어요. Vercel 환경 변수에 OPENROUTER_API_KEY 를 넣고 다시 배포해 주세요.",
+        "OPENROUTER_API_KEY 가 없어요. Vercel 환경 변수에 키를 넣고 Redeploy 해 주세요.",
     });
   }
 
-  try {
-    for (const model of MODELS) {
-      const result = await callOpenRouter(apiKey, question, model);
-      if (result.ok) {
-        const parsed = parseAnswer(result.text);
-        if (parsed) {
-          return res.status(200).json({ ok: true, answer: parsed.answer, note: parsed.note });
-        }
-        continue;
-      }
+  let lastDetail = "";
 
-      if (result.status === 429) {
-        return res.status(200).json({
-          ok: false,
-          error:
-            "지금은 AI 사용량이 많아요. 1~2분 뒤에 다시 물어보거나, 대표 퀴즈(왕이 넘어지면 등)로 먼저 해보세요.",
-        });
+  for (const model of MODELS) {
+    const result = await callOpenRouter(apiKey, question, model);
+    if (result.ok) {
+      const parsed = parseAnswer(result.text);
+      if (parsed) {
+        return res.status(200).json({ ok: true, answer: parsed.answer, note: parsed.note });
       }
-      if (result.status === 401 || result.status === 403) {
-        return res.status(200).json({
-          ok: false,
-          error: "OpenRouter API 키 권한이 없어요. 키를 다시 확인해 주세요.",
-        });
-      }
+      lastDetail = "답 형식을 이해하지 못했어요.";
+      continue;
     }
 
-    return res.status(200).json({
-      ok: false,
-      error: "정답을 찾지 못했어요. 잠시 후 다시 질문해 주세요.",
-    });
-  } catch {
-    return res.status(200).json({ ok: false, error: "인터넷 연결을 확인해 주세요." });
+    lastDetail = result.detail || `status ${result.status}`;
+
+    if (result.status === 401 || result.status === 403) {
+      return res.status(200).json({
+        ok: false,
+        error: "OpenRouter API 키가 잘못됐거나 권한이 없어요. 키를 다시 확인해 주세요.",
+      });
+    }
+    if (result.status === 429) {
+      return res.status(200).json({
+        ok: false,
+        error: "사용량이 많아요. 1~2분 뒤에 다시 시도해 주세요.",
+      });
+    }
+    if (result.status === 402) {
+      return res.status(200).json({
+        ok: false,
+        error: "OpenRouter 크레딧이 부족해요. 무료 모델 한도나 Credits 를 확인해 주세요.",
+      });
+    }
   }
+
+  return res.status(200).json({
+    ok: false,
+    error: lastDetail
+      ? `정답을 가져오지 못했어요. (${lastDetail.slice(0, 80)})`
+      : "정답을 가져오지 못했어요. 잠시 후 다시 질문해 주세요.",
+  });
 }
