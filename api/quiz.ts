@@ -59,6 +59,12 @@ const CLASSICS: Classic[] = [
     note: "세상에서 가장 빠른 닭은 후다닥이에요.",
   },
   {
+    test: (q) =>
+      q.includes("초밥") && (q.includes("이빨") || q.includes("끼")),
+    answer: "ESC!",
+    note: "이(에) 스시 → ESC 라는 말장난이에요.",
+  },
+  {
     test: (q) => q.includes("바나나") && (q.includes("웃") || q.includes("웃음")),
     answer: "바나나킥!",
     note: "바나나가 웃으면 킥, 바나나킥이에요.",
@@ -98,12 +104,13 @@ const SYSTEM = `너는 한국어 넌센스 퀴즈 진행자야.
 - answer는 20자 안, 가능하면 단어 + !
 - note는 말장난 설명 한 줄
 - 정답이 여러 개면 가장 흔한 것만
+- "초밥이 이빨에 끼면" 정답은 ESC (이+스시). 이쑤시개라고 하지 마.
 - 모르면 {"answer":"잘 모르겠어요. 다시 질문해 주세요!","note":""}
 - JSON만 출력. 키는 answer, note
 
 예:
 {"answer":"킹콩!","note":"킹(king)이 콩 하고 넘어져요."}
-{"answer":"후다닥!","note":"세상에서 가장 빠른 닭은 후다닥이에요."}`;
+{"answer":"ESC!","note":"이(에) 스시 → ESC 예요."}`;
 
 function squash(value: string): string {
   return value.replace(/\s+/g, "").replace(/[?.!…,~"'“”']/g, "");
@@ -184,7 +191,6 @@ async function callOpenRouter(
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
-        // HTTP 헤더는 ASCII 만 가능 — 한글 넣으면 ByteString 오류 남
         "HTTP-Referer": "https://nonsense-quiz-ai.vercel.app",
         "X-Title": "Nonsense Quiz AI",
       },
