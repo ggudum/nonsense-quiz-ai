@@ -2,7 +2,7 @@ import type { VercelRequest, VercelResponse } from "@vercel/node";
 
 type Classic = { test: (q: string) => boolean; answer: string; note: string };
 
-// 초고속 응답용 대표 퀴즈 (API/검색 없이 즉시)
+// 대표 퀴즈는 API 없이 즉시 응답
 const CLASSICS: Classic[] = [
   {
     test: (q) => q.includes("뜨거운") && q.includes("과일"),
@@ -51,7 +51,7 @@ const CLASSICS: Classic[] = [
       (q.includes("미국") && q.includes("비")) ||
       (q.includes("미국") && q.includes("비가")),
     answer: "워싱턴!",
-    note: "Wash(씻다/비 관련) + ton → 워싱턴이라는 말장난이에요.",
+    note: "Wash + ton → 워싱턴이라는 말장난이에요.",
   },
   {
     test: (q) => q.includes("바나나") && (q.includes("웃") || q.includes("웃음")),
@@ -80,25 +80,27 @@ const CLASSICS: Classic[] = [
   },
 ];
 
+// OpenRouter 무료 텍스트 모델 (우선순위)
 const MODELS = [
-  "gemini-3.5-flash-lite",
-  "gemini-3.8-flash",
-  "gemini-2.0-flash",
-  "gemini-flash-latest",
+  "google/gemma-4-31b-it:free",
+  "google/gemma-4-26b-a4b-it:free",
+  "meta/muse-ember-1.1:free",
+  "openrouter/free",
 ];
 
-const SYSTEM = `너는 한국어 넌센스 퀴즈 정답 검색기다.
+const SYSTEM = `너는 한국어 넌센스 퀴즈 진행자야.
+말장난·언어유희 정답만 짧게 말한다.
 
-반드시:
-1) 구글 검색으로 같은 한국어 넌센스 퀴즈의 정답을 찾는다.
-2) 가장 많이 나오는 정답 하나만.
-3) answer는 짧은 정답 + ! (20자 안).
-4) note는 왜 그 답인지 한 줄.
-5) 못 찾으면 {"answer":"잘 모르겠어요. 다시 질문해 주세요!","note":""}
-6) JSON만. 키는 answer, note.
+규칙:
+- answer는 20자 안, 가능하면 단어 + !
+- note는 말장난 설명 한 줄
+- 정답이 여러 개면 가장 흔한 것만
+- 모르면 {"answer":"잘 모르겠어요. 다시 질문해 주세요!","note":""}
+- JSON만 출력. 키는 answer, note
 
 예:
 {"answer":"킹콩!","note":"킹(king)이 콩 하고 넘어져요."}
+{"answer":"형광펜!","note":"형을 광적으로 좋아하는 동생이에요."}
 {"answer":"워싱턴!","note":"미국에 비가 오면 워싱턴(Wash+ton)이에요."}`;
 
 function squash(value: string): string {
@@ -146,51 +148,51 @@ function readBody(req: VercelRequest): { question?: string } {
   return {};
 }
 
-function extractText(data: unknown): string {
+function extractOpenRouterText(data: unknown): string {
   if (!data || typeof data !== "object") return "";
-  const candidates = (data as { candidates?: unknown }).candidates;
-  if (!Array.isArray(candidates) || candidates.length === 0) return "";
-  const content = (candidates[0] as { content?: { parts?: { text?: string }[] } })?.content;
-  const parts = content?.parts;
-  if (!Array.isArray(parts)) return "";
-  return parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("").trim();
+  const choices = (data as { choices?: unknown }).choices;
+  if (!Array.isArray(choices) || choices.length === 0) return "";
+  const message = (choices[0] as { message?: { content?: unknown } })?.message;
+  const content = message?.content;
+  if (typeof content === "string") return content.trim();
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === "string") return part;
+        if (part && typeof part === "object" && "text" in part) {
+          const t = (part as { text?: unknown }).text;
+          return typeof t === "string" ? t : "";
+        }
+        return "";
+      })
+      .join("")
+      .trim();
+  }
+  return "";
 }
 
-async function callGemini(
+async function callOpenRouter(
   apiKey: string,
   question: string,
   model: string,
-  withSearch: boolean,
 ): Promise<{ ok: true; text: string } | { ok: false; status: number }> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-  const payload: Record<string, unknown> = {
-    contents: [
-      {
-        role: "user",
-        parts: [
-          {
-            text: withSearch
-              ? `${SYSTEM}\n\n다음 넌센스 퀴즈를 검색해 가장 흔한 정답만 JSON으로.\n질문: ${question}`
-              : `${SYSTEM}\n\n질문: ${question}`,
-          },
-        ],
-      },
-    ],
-    generationConfig: {
-      temperature: 0.1,
-      maxOutputTokens: 200,
-    },
-  };
-
-  if (withSearch) {
-    payload.tools = [{ google_search: {} }];
-  }
-
-  const res = await fetch(url, {
+  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+      "HTTP-Referer": "https://nonsense-quiz-ai.vercel.app",
+      "X-Title": "넌센스 퀴즈 AI",
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0.15,
+      max_tokens: 200,
+      messages: [
+        { role: "system", content: SYSTEM },
+        { role: "user", content: question },
+      ],
+    }),
   });
 
   if (!res.ok) {
@@ -198,7 +200,7 @@ async function callGemini(
   }
 
   const data: unknown = await res.json();
-  const text = extractText(data);
+  const text = extractOpenRouterText(data);
   if (!text) return { ok: false, status: 502 };
   return { ok: true, text };
 }
@@ -216,31 +218,32 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(400).json({ ok: false, error: "질문이 너무 짧아요. 다시 말씀해 주세요." });
   }
 
-  // 대표 퀴즈는 API 없이 즉시
   const known = classicAnswer(question);
   if (known) {
     return res.status(200).json({ ok: true, answer: known.answer, note: known.note });
   }
 
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
+  const apiKey = (process.env.OPENROUTER_API_KEY || "").trim();
   if (!apiKey) {
     return res.status(200).json({
       ok: false,
-      error: "API 키가 없어요. Vercel 환경 변수에 GEMINI_API_KEY 를 넣고 다시 배포해 주세요.",
+      error:
+        "API 키가 없어요. Vercel 환경 변수에 OPENROUTER_API_KEY 를 넣고 다시 배포해 주세요.",
     });
   }
 
   try {
-    // 검색 1회만 먼저 시도 (사용량 절약)
     for (const model of MODELS) {
-      const result = await callGemini(apiKey, question, model, true);
+      const result = await callOpenRouter(apiKey, question, model);
       if (result.ok) {
         const parsed = parseAnswer(result.text);
         if (parsed) {
           return res.status(200).json({ ok: true, answer: parsed.answer, note: parsed.note });
         }
-        break;
+        // 파싱 실패면 다음 모델
+        continue;
       }
+
       if (result.status === 429) {
         return res.status(200).json({
           ok: false,
@@ -251,30 +254,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (result.status === 401 || result.status === 403) {
         return res.status(200).json({
           ok: false,
-          error: "API 키 권한이 없어요. Google AI Studio에서 새 키를 확인해 주세요.",
+          error: "OpenRouter API 키 권한이 없어요. 키를 다시 확인해 주세요.",
         });
       }
-      // 400/404 → 다음 모델
-    }
-
-    // 검색 실패 시 일반 호출 1회
-    for (const model of MODELS) {
-      const result = await callGemini(apiKey, question, model, false);
-      if (result.ok) {
-        const parsed = parseAnswer(result.text);
-        if (parsed) {
-          return res.status(200).json({ ok: true, answer: parsed.answer, note: parsed.note });
-        }
-      }
-      if (result.status === 429) {
-        return res.status(200).json({
-          ok: false,
-          error:
-            "지금은 AI 사용량이 많아요. 1~2분 뒤에 다시 물어보거나, 대표 퀴즈로 먼저 해보세요.",
-        });
-      }
-      if (result.ok === false && (result.status === 400 || result.status === 404)) continue;
-      break;
+      // 404 등 → 다음 모델
     }
 
     return res.status(200).json({
